@@ -22,7 +22,7 @@ jobs:
           python-version: "3.12"
       - run: pip install requests
       - name: 実行
-        run: python kessan_alert.py ${{ github.event.inputs.command || 'daily' }}
+  　　　run: cd "$(dirname "$(find . -name kessan_alert.py | head -1)")" && python kessan_alert.py ${{ github.event.inputs.command || 'daily' }}
         env:
           JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
           GAS_URL: ${{ secrets.GAS_URL }}
