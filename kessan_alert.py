@@ -39,6 +39,8 @@ LOG_PATH = DATA_DIR / "kessan_alert.log"
 
 API_BASE = "https://api.jquants.com/v2"
 N225_URL = "https://indexes.nikkei.co.jp/nkave/index/component?idx=nk225"
+N225_CSV_URL = "https://indexes.nikkei.co.jp/nkave/archives/file/nikkei_stock_average_weight_jp.csv"
+N225_FILES = ["nikkei_stock_average_weight_jp.csv", "nikkei225.csv"]
 JST = dt.timezone(dt.timedelta(hours=9))
 
 ANNUAL_FACTOR = {"1Q": 4.0, "2Q": 2.0, "3Q": 4.0 / 3.0, "FY": 1.0}
@@ -173,19 +175,57 @@ class JQuants:
 
 
 # ---------------------------------------------------------------- 日経225
-def load_n225():
-    if not N225_PATH.exists():
+def parse_n225_csv(raw):
+    """日経のウエート一覧CSV（または code,name のCSV）から {コード: 銘柄名} を作る"""
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
         return {}
-    with N225_PATH.open(encoding="utf-8") as f:
-        return {row["code"]: row.get("name", "") for row in csv.DictReader(f)}
+    found = {}
+    for row in csv.reader(text.splitlines()):
+        cells = [c.strip() for c in row]
+        for i, c in enumerate(cells):
+            if re.fullmatch(r"\d{3}[0-9A-Z]", c):
+                # 銘柄名：コード以外で、日付・数字・空欄でない最初のセル
+                name = next((x for x in cells if x and x != c and not re.fullmatch(r"[\d.,/%+-]+", x)), "")
+                found.setdefault(c, name)
+                break
+    return found
+
+
+def load_n225():
+    """リポジトリやdataフォルダに置いたCSVを読む"""
+    for folder in (BASE_DIR, DATA_DIR, Path.cwd()):
+        for fn in N225_FILES:
+            f = folder / fn
+            if f.exists():
+                n = parse_n225_csv(f.read_bytes())
+                if len(n) >= 200:
+                    log.info("日経225の一覧を %s から読みました（%d銘柄）", f.name, len(n))
+                    return n
+    return {}
 
 
 def update_n225(state):
     """日経の構成銘柄ページから取得（週1回）。失敗したら前回の一覧を使う"""
-    saved = state.get("n225") or load_n225()
+    saved = load_n225() or state.get("n225")  # 置いたCSVを優先
     last = state.get("n225_date")
     if saved and last and (today_jst() - parse_date(last)).days < 7:
         return saved
+    try:  # まず日経のウエート一覧CSV
+        r = requests.get(N225_CSV_URL, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        found = parse_n225_csv(r.content)
+        if 200 <= len(found) <= 230:
+            state["n225"], state["n225_date"] = found, today_jst().isoformat()
+            log.info("日経225の構成銘柄を更新：%d銘柄", len(found))
+            return found
+    except Exception as e:  # noqa
+        log.warning("日経225のCSVを取得できませんでした（%s）", e)
     try:
         r = requests.get(N225_URL, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
         r.raise_for_status()
@@ -205,7 +245,8 @@ def update_n225(state):
     except Exception as e:  # noqa
         log.warning("日経225ページを取得できませんでした（%s）。前回の一覧を使います", e)
     if not saved:
-        sys.exit("日経225の銘柄一覧を取得できませんでした。data/nikkei225.csv（code,name）を用意してください。")
+        sys.exit("日経225の銘柄一覧を取得できませんでした。日経のウエート一覧CSV（nikkei_stock_average_weight_jp.csv）を"
+                 "kessan_alert.py と同じ場所に置いてください。")
     return saved
 
 
